@@ -7,8 +7,10 @@ import { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import {
   type DiffColorScheme,
   type SidebarProjectGroupingMode,
+  TimestampFormat,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
+import { HomeProjectSortOrder } from "@t3tools/client-runtime/state/home-project-scopes";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -153,6 +155,15 @@ export interface Preferences {
   readonly liveActivitiesEnabled?: boolean;
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   readonly notificationsOnlyWhenNeeded?: boolean;
+  /** Unset means on: notification banners also show while the app is open. */
+  readonly inAppNotificationsEnabled?: boolean;
+  readonly timestampFormat?: TimestampFormat;
+  readonly projectSortOrder?: HomeProjectSortOrder;
+  readonly confirmThreadUnpin?: boolean;
+  readonly confirmThreadArchive?: boolean;
+  /** Unset means on, like the terminal's. */
+  readonly confirmThreadDelete?: boolean;
+  readonly confirmTerminalClose?: boolean;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -160,6 +171,8 @@ export interface Preferences {
   readonly customThemes?: ReadonlyArray<ThemeDefinition>;
   readonly themeMode?: MobileThemeMode;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
+  /** The iPhone model that last ran the app without a hinge; see `createHingeMemory`. */
+  readonly hingelessDeviceModel?: string | null;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
   readonly monoFontId?: MobileMonoFontId;
@@ -171,6 +184,7 @@ export interface Preferences {
   readonly diffFilesCollapsed?: boolean;
   readonly diffColorScheme?: DiffColorScheme;
   readonly usageLimitsShowUsed?: boolean;
+  readonly usageLimitsShowOtherModels?: boolean;
   readonly mathRenderingEnabled?: boolean;
   /** Unset means on: crash reports are sent unless the user turns them off. */
   readonly crashReportsEnabled?: boolean;
@@ -213,8 +227,6 @@ export interface Preferences {
   readonly foldBackgroundUpdates?: boolean;
   /** Set once the Labs page's experimental-features notice is dismissed. */
   readonly labsWarningAccepted?: boolean;
-  /** Shows the hidden Labs section. Typing its phrase into settings search sets this. */
-  readonly hiddenSettingsUnlocked?: boolean;
   /** The kind of question the Workflows tab's Needs you list was last narrowed to. */
   readonly workflowQuestionKind?: string;
   readonly useLastProjectForNewThreads?: boolean;
@@ -270,6 +282,13 @@ export class MobilePreferencesStore extends Context.Service<
     readonly savePatch: (
       patch: Partial<Preferences>,
     ) => Effect.Effect<Preferences, MobilePreferencesSaveError>;
+    /**
+     * For what the app notices by itself: saves nothing unless the stored preferences were read
+     * without an error. After a failed read it would replace all of them, which the user may not see.
+     */
+    readonly saveNoticed: (
+      patch: Partial<Preferences>,
+    ) => Effect.Effect<void, MobilePreferencesSaveError>;
     readonly update: (
       transform: (current: Preferences) => Partial<Preferences>,
     ) => Effect.Effect<Preferences, MobilePreferencesSaveError>;
@@ -278,6 +297,8 @@ export class MobilePreferencesStore extends Context.Service<
 
 const isReadAloudSettings = Schema.is(ReadAloudSettings);
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
+const isTimestampFormat = Schema.is(TimestampFormat);
+const isHomeProjectSortOrder = Schema.is(HomeProjectSortOrder);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 
 function sanitizePreferences(parsed: Preferences): Preferences {
@@ -293,12 +314,20 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
     notificationsOnlyWhenNeeded?: boolean;
+    inAppNotificationsEnabled?: boolean;
+    timestampFormat?: TimestampFormat;
+    projectSortOrder?: HomeProjectSortOrder;
+    confirmThreadUnpin?: boolean;
+    confirmThreadArchive?: boolean;
+    confirmThreadDelete?: boolean;
+    confirmTerminalClose?: boolean;
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
     customThemes?: ReadonlyArray<ThemeDefinition>;
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
+    hingelessDeviceModel?: string;
     baseFontSize?: number;
     fontId?: MobileFontId;
     monoFontId?: MobileMonoFontId;
@@ -310,6 +339,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     diffFilesCollapsed?: boolean;
     diffColorScheme?: DiffColorScheme;
     usageLimitsShowUsed?: boolean;
+    usageLimitsShowOtherModels?: boolean;
     mathRenderingEnabled?: boolean;
     crashReportsEnabled?: boolean;
     connectionTracesEnabled?: boolean;
@@ -340,7 +370,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     boringSidebarEnabled?: boolean;
     foldBackgroundUpdates?: boolean;
     labsWarningAccepted?: boolean;
-    hiddenSettingsUnlocked?: boolean;
     workflowQuestionKind?: string;
     useLastProjectForNewThreads?: boolean;
     lastThreadProject?: typeof ThreadProject.Type;
@@ -401,6 +430,21 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.notificationsOnlyWhenNeeded === "boolean") {
     preferences.notificationsOnlyWhenNeeded = parsed.notificationsOnlyWhenNeeded;
   }
+  for (const key of [
+    "inAppNotificationsEnabled",
+    "confirmThreadUnpin",
+    "confirmThreadArchive",
+    "confirmThreadDelete",
+    "confirmTerminalClose",
+  ] as const) {
+    if (typeof parsed[key] === "boolean") preferences[key] = parsed[key];
+  }
+  if (isTimestampFormat(parsed.timestampFormat)) {
+    preferences.timestampFormat = parsed.timestampFormat;
+  }
+  if (isHomeProjectSortOrder(parsed.projectSortOrder)) {
+    preferences.projectSortOrder = parsed.projectSortOrder;
+  }
   if (parsed.customThemes !== undefined) {
     preferences.customThemes = readSavedMobileThemes(parsed.customThemes);
   }
@@ -416,6 +460,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
+  }
+  if (typeof parsed.hingelessDeviceModel === "string") {
+    preferences.hingelessDeviceModel = parsed.hingelessDeviceModel;
   }
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
   if (parsed.fontId === "system" || parsed.fontId === "dm-sans") preferences.fontId = parsed.fontId;
@@ -440,6 +487,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
+  if (typeof parsed.usageLimitsShowOtherModels === "boolean")
+    preferences.usageLimitsShowOtherModels = parsed.usageLimitsShowOtherModels;
   if (typeof parsed.mathRenderingEnabled === "boolean")
     preferences.mathRenderingEnabled = parsed.mathRenderingEnabled;
   if (typeof parsed.crashReportsEnabled === "boolean") {
@@ -556,9 +605,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.labsWarningAccepted === "boolean") {
     preferences.labsWarningAccepted = parsed.labsWarningAccepted;
-  }
-  if (typeof parsed.hiddenSettingsUnlocked === "boolean") {
-    preferences.hiddenSettingsUnlocked = parsed.hiddenSettingsUnlocked;
   }
   if (typeof parsed.workflowQuestionKind === "string") {
     preferences.workflowQuestionKind = parsed.workflowQuestionKind;
@@ -811,12 +857,13 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     .pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
 
   const update = Effect.fn("MobilePreferencesStore.update")(
-    (transform: (current: Preferences) => Partial<Preferences>) =>
+    (transform: (current: Preferences) => Partial<Preferences>, onlyIfClean = false) =>
       lock
         .withPermits(1)(
           Effect.gen(function* () {
             const current = yield* loadUnlocked;
             const wasClean = clean !== null;
+            if (onlyIfClean && !wasClean) return current;
             const patch = yield* Effect.try({
               try: () => transform(current),
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
@@ -842,6 +889,9 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   return MobilePreferencesStore.of({
     load,
     update,
+    saveNoticed: Effect.fn("MobilePreferencesStore.saveNoticed")((patch) =>
+      update(() => patch, true).pipe(Effect.asVoid),
+    ),
     savePatch: Effect.fn("MobilePreferencesStore.savePatch")((patch) => update(() => patch)),
   });
 });

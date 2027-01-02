@@ -18,8 +18,10 @@ import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import {
   DiffColorScheme,
   SidebarProjectGroupingMode,
+  TimestampFormat,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
+import { HomeProjectSortOrder } from "@t3tools/client-runtime/state/home-project-scopes";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -291,8 +293,6 @@ const Preferences = Schema.Struct({
   foldBackgroundUpdates: Schema.Boolean,
   /** Set once the Labs page's experimental-features notice is dismissed. */
   labsWarningAccepted: Schema.Boolean,
-  /** Shows the hidden Labs section. Typing its phrase into settings search sets this. */
-  hiddenSettingsUnlocked: Schema.Boolean,
   useLastProjectForNewThreads: Schema.Boolean,
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
   /** The model and options last picked for a new chat, which the next one starts on. */
@@ -331,6 +331,14 @@ const Preferences = Schema.Struct({
   liveActivitiesEnabled: Schema.Boolean,
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   notificationsOnlyWhenNeeded: Schema.Boolean,
+  /** Notification banners also show while the app is open. */
+  inAppNotificationsEnabled: Schema.Boolean,
+  timestampFormat: TimestampFormat,
+  projectSortOrder: HomeProjectSortOrder,
+  confirmThreadUnpin: Schema.Boolean,
+  confirmThreadArchive: Schema.Boolean,
+  confirmThreadDelete: Schema.Boolean,
+  confirmTerminalClose: Schema.Boolean,
   /** Whether haptic ticks play while assistant replies stream in. */
   streamingHapticsEnabled: Schema.Boolean,
   /** Scale attached images down to 2000px on the longest edge. */
@@ -339,6 +347,8 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  /** List untouched Antigravity quotas for Claude and GPT models too. */
+  usageLimitsShowOtherModels: Schema.Boolean,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -374,7 +384,6 @@ export const DEFAULT_PREFERENCES: Preferences = {
   boringSidebarEnabled: false,
   foldBackgroundUpdates: false,
   labsWarningAccepted: false,
-  hiddenSettingsUnlocked: false,
   useLastProjectForNewThreads: true,
   lastThreadProject: null,
   lastModelSelection: null,
@@ -402,10 +411,18 @@ export const DEFAULT_PREFERENCES: Preferences = {
   rawAudioEnabled: null,
   liveActivitiesEnabled: true,
   notificationsOnlyWhenNeeded: false,
+  inAppNotificationsEnabled: true,
+  timestampFormat: "locale",
+  projectSortOrder: "updated_at",
+  confirmThreadUnpin: false,
+  confirmThreadArchive: false,
+  confirmThreadDelete: true,
+  confirmTerminalClose: true,
   streamingHapticsEnabled: false,
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  usageLimitsShowOtherModels: false,
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -578,10 +595,6 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.labsWarningAccepted,
       DEFAULT_PREFERENCES.labsWarningAccepted,
     ),
-    hiddenSettingsUnlocked: boolOr(
-      record.hiddenSettingsUnlocked,
-      DEFAULT_PREFERENCES.hiddenSettingsUnlocked,
-    ),
     useLastProjectForNewThreads: boolOr(
       record.useLastProjectForNewThreads,
       DEFAULT_PREFERENCES.useLastProjectForNewThreads,
@@ -680,6 +693,33 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.notificationsOnlyWhenNeeded,
       DEFAULT_PREFERENCES.notificationsOnlyWhenNeeded,
     ),
+    inAppNotificationsEnabled: boolOr(
+      record.inAppNotificationsEnabled,
+      DEFAULT_PREFERENCES.inAppNotificationsEnabled,
+    ),
+    confirmThreadUnpin: boolOr(record.confirmThreadUnpin, DEFAULT_PREFERENCES.confirmThreadUnpin),
+    confirmThreadArchive: boolOr(
+      record.confirmThreadArchive,
+      DEFAULT_PREFERENCES.confirmThreadArchive,
+    ),
+    confirmThreadDelete: boolOr(
+      record.confirmThreadDelete,
+      DEFAULT_PREFERENCES.confirmThreadDelete,
+    ),
+    confirmTerminalClose: boolOr(
+      record.confirmTerminalClose,
+      DEFAULT_PREFERENCES.confirmTerminalClose,
+    ),
+    timestampFormat: fieldOr(
+      TimestampFormat,
+      record.timestampFormat,
+      DEFAULT_PREFERENCES.timestampFormat,
+    ),
+    projectSortOrder: fieldOr(
+      HomeProjectSortOrder,
+      record.projectSortOrder,
+      DEFAULT_PREFERENCES.projectSortOrder,
+    ),
     streamingHapticsEnabled: boolOr(
       record.streamingHapticsEnabled,
       DEFAULT_PREFERENCES.streamingHapticsEnabled,
@@ -695,6 +735,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
     usageLimitsShowUsed: boolOr(
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
+    ),
+    usageLimitsShowOtherModels: boolOr(
+      record.usageLimitsShowOtherModels,
+      DEFAULT_PREFERENCES.usageLimitsShowOtherModels,
     ),
   };
 }

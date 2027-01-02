@@ -545,6 +545,8 @@ export interface ComposerDraft {
   readonly interactionMode?: ProviderInteractionMode;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
   readonly freshContext?: boolean;
+  /** `/captain` armed this new-task draft: its thread starts as a captain. */
+  readonly captain?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
   /** A new task started from a group heading: its thread joins this group. */
@@ -589,6 +591,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "runtimeMode"
   | "interactionMode"
   | "freshContext"
+  | "captain"
   | "workspaceSelection"
   | "project"
   | "group"
@@ -625,6 +628,7 @@ const ComposerDraftSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
+  captain: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
   group: Schema.optional(ThreadGroupSchema),
@@ -746,14 +750,22 @@ let loadPromise: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistRetryNeeded = false;
 const persistenceQueue = new SerializedAsyncQueue();
-const reportDraftSave = createDraftSaveReporter(() => {
+function alertDraftNotSaved(reason: string): void {
   void Promise.all([getMessages(), import("../components/ui/Dialog")]).then(([m, Dialog]) =>
-    Dialog.alert(
-      m(msg("Draft not saved")),
-      m(msg("Storage may be full. Copy your text before you close T3 Code.")),
-    ),
+    Dialog.alert(m(msg("Draft not saved")), m(reason)),
   );
-});
+}
+const reportDraftSave = createDraftSaveReporter(() =>
+  alertDraftNotSaved(msg("Storage may be full. Copy your text before you close T3 Code.")),
+);
+// Saving waits for the saved drafts, so a failed load also stops every save.
+const reportDraftLoad = createDraftSaveReporter(() =>
+  alertDraftNotSaved(
+    msg(
+      "Your saved drafts could not be read. Copy your text, then restart T3 Code or install the latest update.",
+    ),
+  ),
+);
 
 export function resetComposerDraftsLoadState(): void {
   loadPromise = null;
@@ -859,6 +871,7 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
     draft.freshContext !== true &&
+    draft.captain !== true &&
     draft.workspaceSelection === undefined
   );
 }
@@ -1011,25 +1024,43 @@ async function getComposerDraftsFile() {
   return new File(directory, COMPOSER_DRAFTS_FILE);
 }
 
+const EMPTY_PERSISTED_STATE: ReturnType<typeof decodePersistedComposerState> = {
+  drafts: {},
+  unreadableDrafts: [],
+  stickyModelSelection: null,
+  modelOptionMemory: {},
+  cloudDrafts: { accountId: null, signedOut: {} },
+};
+
+const hasSchemaVersion = Schema.is(Schema.Struct({ schemaVersion: Schema.Number }));
+
+function readPersistedComposerState(raw: string): ReturnType<typeof decodePersistedComposerState> {
+  let document: unknown;
+  try {
+    document = JSON.parse(raw);
+    return decodePersistedComposerState(document);
+  } catch (cause) {
+    // Another version's file is intact, and the build that wrote it can still read it.
+    if (hasSchemaVersion(document) && document.schemaVersion !== COMPOSER_DRAFTS_SCHEMA_VERSION) {
+      throw cause;
+    }
+    // No later start can read a damaged file, so the next save has to replace it.
+    console.warn("[composer-drafts] saved drafts are damaged; starting without them", cause);
+    return EMPTY_PERSISTED_STATE;
+  }
+}
+
 async function loadPersistedComposerState(): Promise<
   ReturnType<typeof decodePersistedComposerState>
 > {
   let operation: ComposerDraftPersistenceError["operation"] = "open";
   try {
     const file = await getComposerDraftsFile();
-    if (!file.exists) {
-      return {
-        drafts: {},
-        unreadableDrafts: [],
-        stickyModelSelection: null,
-        modelOptionMemory: {},
-        cloudDrafts: { accountId: null, signedOut: {} },
-      };
-    }
+    if (!file.exists) return EMPTY_PERSISTED_STATE;
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerState(JSON.parse(raw) as unknown);
+    return readPersistedComposerState(raw);
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,
@@ -1354,7 +1385,8 @@ export function schedulePersistComposerState(): void {
         // Failed debounces leave no timer; final flush must retry after reading persisted ownership.
         persistRetryNeeded = true;
         console.warn("[composer-drafts] failed to persist drafts", error);
-        reportDraftSave(false);
+        const loaded = appAtomRegistry.get(composerDraftsLoadedAtom);
+        (loaded ? reportDraftSave : reportDraftLoad)(false);
       }
     });
   }, PERSIST_DEBOUNCE_MS);
@@ -1396,6 +1428,7 @@ export function ensureComposerDraftsLoaded(): void {
       });
     }
     appAtomRegistry.set(composerDraftsLoadedAtom, true);
+    reportDraftLoad(true);
   });
   loadPromise = loading;
   void loading.catch((cause) => {
@@ -1583,6 +1616,9 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
   await waitForComposerDraftsLoaded();
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   const saved = cloud.signedOut[accountId];
+  // Most launches: the same account, with nothing to restore or save.
+  if (!saved && cloud.accountId === accountId && persistTimer === null && !persistRetryNeeded)
+    return;
   if (saved) {
     if (!(await threadOutboxManager.load()))
       throw new Error((await getMessages())(msg("Could not restore queued messages.")));
@@ -2193,18 +2229,23 @@ export async function mergeComposerDraftContent(
   }
   const current = appAtomRegistry.get(composerDraftsAtom);
   const next = mergeComposerDraftContentState(current, draftKey, content);
-  const currentAttachmentIds = new Set(
-    normalizeDraft(current[draftKey]).attachments.map((attachment) => attachment.id),
-  );
-  const nextAttachmentIds = new Set(
-    normalizeDraft(next[draftKey]).attachments.map((attachment) => attachment.id),
-  );
+  const currentDraft = normalizeDraft(current[draftKey]);
+  const nextDraft = normalizeDraft(next[draftKey]);
+  const currentAttachmentIds = new Set(currentDraft.attachments.map((attachment) => attachment.id));
+  const nextAttachmentIds = new Set(nextDraft.attachments.map((attachment) => attachment.id));
   const skippedAttachmentCount = content.attachments.filter(
     (attachment) =>
       !currentAttachmentIds.has(attachment.id) && !nextAttachmentIds.has(attachment.id),
   ).length;
   // Publish content and receipt before awaiting disk; concurrent typing then preserves the receipt in later serialized writes.
   if (next !== current) {
+    // Merged text goes after the draft's own, so a caret in the draft stays where the user types.
+    if (currentDraft.text === "" && nextDraft.text !== "") {
+      rememberComposerDraftSelection(draftKey, nextDraft.text, {
+        start: nextDraft.text.length,
+        end: nextDraft.text.length,
+      });
+    }
     appAtomRegistry.set(composerDraftsAtom, next);
   }
   await persistenceQueue.run(() =>
@@ -2223,6 +2264,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
     a.freshContext === b.freshContext &&
+    a.captain === b.captain &&
     a.workspaceSelection === b.workspaceSelection
   );
 }
@@ -2253,6 +2295,7 @@ export function undoComposerDraftMergeState(
       | "runtimeMode"
       | "interactionMode"
       | "freshContext"
+      | "captain"
       | "workspaceSelection",
   >(
     key: K,
@@ -2274,6 +2317,7 @@ export function undoComposerDraftMergeState(
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
     freshContext: undoSetting("freshContext"),
+    captain: undoSetting("captain"),
     workspaceSelection: undoSetting("workspaceSelection"),
   };
   return withComposerDraft(current, draftKey, draft);
@@ -2571,7 +2615,7 @@ export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUplo
 
 type ComposerDraftSettings = Pick<
   ComposerDraft,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "freshContext"
+  "modelSelection" | "runtimeMode" | "interactionMode" | "freshContext" | "captain"
 >;
 const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
 const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
@@ -2582,6 +2626,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
       freshContext: draft.freshContext,
+      captain: draft.captain,
     };
   }).pipe(
     Atom.withEquality(
@@ -2589,7 +2634,8 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
         a.modelSelection === b.modelSelection &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
-        a.freshContext === b.freshContext,
+        a.freshContext === b.freshContext &&
+        a.captain === b.captain,
     ),
   ),
 );
